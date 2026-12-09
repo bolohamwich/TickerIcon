@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/bolohamwich/TickerIcon)](LICENSE)
 
 A lightweight, open-source Windows application that embeds a live, automatically updating stock ticker directly into the system tray. 
-Relies on Yahoo Finance for 1-minute updates during regular, pre-market, and after-hours trading sessions. U.S. equities and ETFs are shown as premarket during the 9 p.m.–4 a.m. ET overnight session; overnight price availability depends on Yahoo Finance.
+Relies on Yahoo Finance for 1-minute updates during regular, pre-market, and after-hours trading sessions. U.S. equities and ETFs are shown as premarket during the weekday 9 p.m.–4 a.m. ET overnight session; this estimate does not account for exchange holidays, and overnight price availability depends on Yahoo Finance.
 
 ## Features
 * **At-a-glance:** The icon displays the daily percentage change on a static background, with a thin strip along the bottom that is color-coded for market state (premarket, open, after hours, closed) and turns to the error color when data can't be fetched — in which case the icon keeps showing the last known values. Every market state has its own color scheme (positive/negative text colors and strip color), so symbols from exchanges around the world stay readable in one rotation. The strip width is configurable and can be set to 0 to disable it.
