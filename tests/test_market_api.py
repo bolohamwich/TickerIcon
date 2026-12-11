@@ -47,6 +47,46 @@ class TestResolveState:
         metadata = {"currentTradingPeriod": _trading_period(now, (-300, -240), (-230, -170), (-160, -100))}
         assert MarketAPI._resolve_state(metadata) == "closed"
 
+    @pytest.mark.parametrize(("when", "expected"), [
+        ("2026-12-06T20:59:00", "closed"),
+        ("2026-12-06T21:00:00", "premarket"),
+        ("2026-12-07T03:59:00", "premarket"),
+        ("2026-12-07T04:00:00", "closed"),
+        ("2026-12-07T20:00:00", "closed"),
+        ("2026-12-07T21:00:00", "premarket"),
+        ("2026-12-11T03:59:00", "premarket"),
+        ("2026-12-11T21:00:00", "closed"),
+        ("2026-12-12T23:00:00", "closed"),
+        ("2026-12-05T23:00:00", "closed"),
+        ("2027-07-11T21:00:00", "premarket"),
+    ])
+    def test_us_overnight_session_boundaries(self, when, expected):
+        now = datetime.fromisoformat(when).replace(tzinfo=ZoneInfo("America/New_York"))
+        metadata = {
+            "exchangeName": "NMS", "instrumentType": "EQUITY",
+            "currentTradingPeriod": _trading_period(now, (-300, -240), (-230, -170), (-160, -100)),
+        }
+        with patch("src.market_api.datetime") as mock_datetime:
+            mock_datetime.now.return_value = now
+            assert MarketAPI._resolve_state(metadata) == expected
+
+    @pytest.mark.parametrize(("exchange", "instrument", "expected"), [
+        ("NYQ", "EQUITY", "premarket"),
+        ("PCX", "ETF", "premarket"),
+        ("LSE", "EQUITY", "closed"),
+        ("NMS", "INDEX", "closed"),
+        ("NMS", None, "closed"),
+    ])
+    def test_overnight_fallback_is_limited_to_us_equities(self, exchange, instrument, expected):
+        now = datetime(2026, 12, 7, 22, tzinfo=ZoneInfo("America/New_York"))
+        metadata = {
+            "exchangeName": exchange, "instrumentType": instrument,
+            "currentTradingPeriod": _trading_period(now, (-300, -240), (-230, -170), (-160, -100)),
+        }
+        with patch("src.market_api.datetime") as mock_datetime:
+            mock_datetime.now.return_value = now
+            assert MarketAPI._resolve_state(metadata) == expected
+
 
 class TestResolveNextOpen:
     def test_returns_none_when_no_trading_period(self):
@@ -71,6 +111,25 @@ class TestResolveNextOpen:
             next_open = MarketAPI._resolve_next_open(metadata)
 
         assert next_open.weekday() == 0  # Monday
+
+    @pytest.mark.parametrize(("when", "expected"), [
+        ("2026-12-07T20:30:00", "2026-12-07T21:00:00"),
+        ("2026-12-11T20:30:00", "2026-12-13T21:00:00"),
+        ("2027-03-12T20:30:00", "2027-03-14T21:00:00"),
+    ])
+    def test_us_next_open_includes_overnight_and_weekend(self, when, expected):
+        eastern = ZoneInfo("America/New_York")
+        now = datetime.fromisoformat(when).replace(tzinfo=eastern)
+        pre_start = now.replace(hour=4, minute=0)
+        metadata = {
+            "exchangeName": "NMS", "instrumentType": "EQUITY",
+            "currentTradingPeriod": _trading_period(pre_start, (0, 330), (330, 720), (720, 960)),
+        }
+        with patch("src.market_api.datetime") as mock_datetime:
+            mock_datetime.now.return_value = now
+            result = MarketAPI._resolve_next_open(metadata)
+
+        assert result == datetime.fromisoformat(expected).replace(tzinfo=eastern).astimezone(ZoneInfo("UTC"))
 
 
 class TestGetNextOpenTime:
@@ -118,6 +177,28 @@ class TestFetchAll:
 
 
 class TestFetchOne:
+    def test_fetch_reports_us_overnight_as_premarket(self):
+        now = datetime(2026, 12, 7, 22, tzinfo=ZoneInfo("America/New_York"))
+        mock_ticker = MagicMock()
+        mock_ticker.history.return_value = pd.DataFrame({"Close": [102.0], "High": [103.0], "Low": [99.0]})
+        mock_ticker.fast_info = {
+            "regular_market_previous_close": 90.0, "day_high": 103.0, "day_low": 99.0,
+        }
+        mock_ticker.history_metadata = {
+            "exchangeName": "NMS", "instrumentType": "EQUITY", "regularMarketPrice": 100.0,
+            "currentTradingPeriod": _trading_period(now, (-1080, -750), (-750, -360), (-360, -120)),
+        }
+
+        with patch("src.market_api.yf.Ticker", return_value=mock_ticker), \
+                patch("src.market_api.datetime") as mock_datetime:
+            mock_datetime.now.return_value = now
+            data = MarketAPI(["AMD"])._fetch_one("AMD")
+
+        assert data.has_error is False
+        assert data.state == "premarket"
+        assert data.change_pct == pytest.approx(2.0)
+        assert data.next_open == datetime(2026, 12, 8, 9, tzinfo=ZoneInfo("UTC"))
+
     def test_marks_error_when_history_is_empty(self):
         api = MarketAPI(["AMD"])
         mock_ticker = MagicMock()

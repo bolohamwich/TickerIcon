@@ -26,6 +26,10 @@ _EXCHANGE_NAMES = {
     'ASX': 'Sydney',
 }
 
+_US_EQUITY_EXCHANGES = {'NMS', 'NGM', 'NCM', 'NYQ', 'ASE', 'PCX', 'BTS'}
+_EASTERN = ZoneInfo("America/New_York")
+_OVERNIGHT_LAUNCH = datetime(2026, 12, 6, 21, tzinfo=_EASTERN)
+
 
 @dataclass
 class StockData:
@@ -180,9 +184,8 @@ class MarketAPI:
     @staticmethod
     def _resolve_state(metadata: dict) -> str:
         """
-        Determines market state from the exchange's own current trading
-        period (pre/regular/post), so it works regardless of which
-        timezone or exchange the ticker trades on.
+        Determines market state from Yahoo's current trading periods, with
+        an overnight fallback for U.S. equities and ETFs.
 
         Args:
             metadata (dict): Ticker.history_metadata for the symbol.
@@ -203,7 +206,21 @@ class MarketAPI:
             return 'open'
         elif post['start'] <= now < post['end']:
             return 'after_hours'
+        if MarketAPI._has_us_overnight_session(metadata):
+            eastern_now = now.astimezone(_EASTERN)
+            if eastern_now >= _OVERNIGHT_LAUNCH and (
+                (eastern_now.weekday() in (6, 0, 1, 2, 3) and eastern_now.hour >= 21)
+                or (eastern_now.weekday() in (0, 1, 2, 3, 4) and eastern_now.hour < 4)
+            ):
+                return 'premarket'
         return 'closed'
+
+    @staticmethod
+    def _has_us_overnight_session(metadata: dict) -> bool:
+        return (
+            metadata.get('exchangeName') in _US_EQUITY_EXCHANGES
+            and metadata.get('instrumentType') in ('EQUITY', 'ETF')
+        )
 
     @staticmethod
     def _resolve_next_open(metadata: dict) -> Optional[datetime]:
@@ -232,7 +249,19 @@ class MarketAPI:
         while candidate.weekday() >= 5:
             candidate += timedelta(days=1)
 
-        return candidate.astimezone(ZoneInfo("UTC"))
+        candidate = candidate.astimezone(ZoneInfo("UTC"))
+        if MarketAPI._has_us_overnight_session(metadata):
+            eastern_now = now.astimezone(_EASTERN)
+            for days in range(8):
+                overnight = (eastern_now + timedelta(days=days)).replace(
+                    hour=21, minute=0, second=0, microsecond=0,
+                )
+                if (overnight.weekday() in (6, 0, 1, 2, 3)
+                        and overnight >= _OVERNIGHT_LAUNCH and overnight > eastern_now):
+                    candidate = min(candidate, overnight.astimezone(ZoneInfo("UTC")))
+                    break
+
+        return candidate
 
     @staticmethod
     def get_next_open_time(snapshot: Dict[str, StockData]) -> Optional[datetime]:
